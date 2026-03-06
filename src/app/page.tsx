@@ -14,6 +14,16 @@ type DeviceType = 'desktop' | 'mobile';
 type NetworkSpeed = 'fiber' | '4g' | '3g';
 type LocationCode = 'BR' | 'US' | 'EU';
 
+interface PathResult {
+  path: string;
+  fullUrl: string;
+  initialRequests: number;
+  initialDataTransfer: number;
+  userActionRequests: number;
+  recommendedLimit: number;
+  riskLevel: 'low' | 'medium' | 'high';
+}
+
 interface AnalysisResult {
   url: string;
   profile: SimulationProfile;
@@ -34,7 +44,10 @@ interface AnalysisResult {
     fetch: number;
     others: number;
   };
+  pathResults?: PathResult[];
+  scannedPaths?: number;
 }
+
 
 export default function RateLimitDashboard() {
   const [url, setUrl] = useState('');
@@ -428,14 +441,65 @@ export default function RateLimitDashboard() {
                     </AnimatePresence>
 
                     {result && !loading && (
-                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-6">
-                        <StatsCard icon={Zap} label="Init Requests" val={result.initialRequests} />
-                        <StatsCard icon={Layers} label="Init Payload" val={formatBytes(result.initialDataTransfer)} />
-                        <StatsCard icon={MousePointer2} label="Action Cost" val={result.userActionRequests} sub="Reqs/Action" />
-                        <StatsCard icon={BarChart3} label="Data Delta" val={formatBytes(result.userActionDataTransfer)} />
+                      <div className="space-y-6">
+                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-6">
+                          <StatsCard icon={Zap} label="Init Requests" val={result.initialRequests} />
+                          <StatsCard icon={Layers} label="Init Payload" val={formatBytes(result.initialDataTransfer)} />
+                          <StatsCard icon={MousePointer2} label="Action Cost" val={result.userActionRequests} sub="Reqs/Action" />
+                          {result.scannedPaths ? (
+                            <StatsCard icon={Globe} label="Paths Auditados" val={result.scannedPaths} sub="Caminhos" />
+                          ) : (
+                            <StatsCard icon={BarChart3} label="Data Delta" val={formatBytes(result.userActionDataTransfer)} />
+                          )}
+                        </div>
+
+                        {result.pathResults && result.pathResults.length > 0 && (
+                          <motion.div initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} className="bg-[#0a0a0a] border border-white/5 rounded-[2rem] overflow-hidden shadow-2xl">
+                            <div className="px-8 py-6 border-b border-white/5 flex items-center gap-4">
+                              <div className="w-10 h-10 rounded-xl bg-cyan-500/10 flex items-center justify-center">
+                                <Globe className="text-cyan-500" size={18} />
+                              </div>
+                              <div>
+                                <h3 className="text-lg font-black tracking-tight uppercase">Path Breakdown</h3>
+                                <p className="text-[10px] text-zinc-600 font-bold uppercase tracking-widest">Análise Individual por Rota</p>
+                              </div>
+                            </div>
+                            <div className="overflow-x-auto">
+                              <table className="w-full">
+                                <thead>
+                                  <tr className="border-b border-white/5">
+                                    <th className="text-left px-8 py-4 text-[9px] font-black text-zinc-700 uppercase tracking-[0.2em]">Path</th>
+                                    <th className="text-right px-6 py-4 text-[9px] font-black text-zinc-700 uppercase tracking-[0.2em]">Requests</th>
+                                    <th className="text-right px-6 py-4 text-[9px] font-black text-zinc-700 uppercase tracking-[0.2em]">RPM</th>
+                                    <th className="text-right px-8 py-4 text-[9px] font-black text-zinc-700 uppercase tracking-[0.2em]">Risk</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {[{ path: '/ (root)', fullUrl: result.url, initialRequests: result.initialRequests, recommendedLimit: Math.round(result.recommendedLimit * 0.9), riskLevel: result.recommendedLimit > 250 ? 'high' : result.recommendedLimit > 120 ? 'medium' : 'low' as any }, ...result.pathResults].map((pr, i) => (
+                                    <motion.tr key={i} initial={{ opacity: 0, x: -10 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: i * 0.05 }} className="border-b border-white/[0.03] hover:bg-white/[0.02] transition-colors group">
+                                      <td className="px-8 py-5 font-mono text-xs font-bold text-zinc-300 group-hover:text-white transition-colors">{pr.path}</td>
+                                      <td className="px-6 py-5 text-right text-xs font-black text-zinc-500">{pr.initialRequests}</td>
+                                      <td className="px-6 py-5 text-right">
+                                        <span className="text-sm font-black text-white">{pr.recommendedLimit}</span>
+                                        <span className="text-[9px] font-bold text-zinc-600 ml-1">RPM</span>
+                                      </td>
+                                      <td className="px-8 py-5 text-right">
+                                        <span className={`text-[9px] font-black px-3 py-1 rounded uppercase tracking-[0.15em] ${pr.riskLevel === 'high' ? 'bg-red-500/10 text-red-400 border border-red-500/20' :
+                                            pr.riskLevel === 'medium' ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20' :
+                                              'bg-green-500/10 text-green-400 border border-green-500/20'
+                                          }`}>{pr.riskLevel}</span>
+                                      </td>
+                                    </motion.tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          </motion.div>
+                        )}
                       </div>
                     )}
                   </div>
+
 
                   {/* Audit Archive: The Data Lake */}
                   {savedConfigs.length > 0 && (
