@@ -22,6 +22,23 @@ interface PathResult {
   userActionRequests: number;
   recommendedLimit: number;
   riskLevel: 'low' | 'medium' | 'high';
+  isLoginPage?: boolean;
+  loginRpmSuggestion?: number;
+}
+
+interface AuditEvidence {
+  rootUrl: string;
+  rootInitialRequests: number;
+  rootActionRequests: number;
+  actionsPerMin: number;
+  safetyBuffer: number;
+  formula: string;
+  rootRpm: number;
+  globalRpm: number;
+  worstPath: string;
+  loginPagesFound: string[];
+  scanDurationMs: number;
+  totalRequestsObserved: number;
 }
 
 interface AnalysisResult {
@@ -46,6 +63,7 @@ interface AnalysisResult {
   };
   pathResults?: PathResult[];
   scannedPaths?: number;
+  auditEvidence?: AuditEvidence;
 }
 
 
@@ -485,8 +503,8 @@ export default function RateLimitDashboard() {
                                       </td>
                                       <td className="px-8 py-5 text-right">
                                         <span className={`text-[9px] font-black px-3 py-1 rounded uppercase tracking-[0.15em] ${pr.riskLevel === 'high' ? 'bg-red-500/10 text-red-400 border border-red-500/20' :
-                                            pr.riskLevel === 'medium' ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20' :
-                                              'bg-green-500/10 text-green-400 border border-green-500/20'
+                                          pr.riskLevel === 'medium' ? 'bg-yellow-500/10 text-yellow-400 border border-yellow-500/20' :
+                                            'bg-green-500/10 text-green-400 border border-green-500/20'
                                           }`}>{pr.riskLevel}</span>
                                       </td>
                                     </motion.tr>
@@ -500,6 +518,91 @@ export default function RateLimitDashboard() {
                     )}
                   </div>
 
+                  {/* Audit Evidence Panel */}
+                  {result && !loading && result.auditEvidence && (
+                    <motion.div initial={{ opacity: 0, y: 30 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }} className="space-y-6">
+
+                      {/* Login Page Alert */}
+                      {result.auditEvidence.loginPagesFound.length > 0 && (
+                        <div className="border border-red-500/30 bg-red-500/5 rounded-[2rem] p-8 flex items-start gap-6">
+                          <div className="w-12 h-12 rounded-2xl bg-red-500/20 flex items-center justify-center flex-shrink-0 mt-1">
+                            <AlertCircle className="text-red-400" size={24} />
+                          </div>
+                          <div className="space-y-3">
+                            <h3 className="text-lg font-black tracking-tight uppercase text-red-400">⚠ Login Page Detected</h3>
+                            <p className="text-sm text-zinc-400 font-bold leading-relaxed">
+                              O scanner detectou <strong className="text-white">{result.auditEvidence.loginPagesFound.length}</strong> página(s) de autenticação: <strong className="font-mono text-red-300">{result.auditEvidence.loginPagesFound.join(', ')}</strong>.
+                              Aplicar o rate limit global a essas rotas seria um erro de segurança grave.
+                            </p>
+                            <div className="flex items-center gap-4 pt-2">
+                              <div className="bg-red-900/30 border border-red-500/30 rounded-xl px-6 py-3 text-center">
+                                <div className="text-2xl font-black text-red-400">15</div>
+                                <div className="text-[8px] font-black text-red-500/60 uppercase tracking-widest">RPM recomendado</div>
+                              </div>
+                              <p className="text-xs text-zinc-500 font-bold">Proteção contra ataques de <strong>brute-force</strong> e <strong>credential stuffing</strong>. Padrão OWASP.</p>
+                            </div>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Audit Evidence Card */}
+                      <div className="bg-[#0a0a0a] border border-white/5 rounded-[2rem] overflow-hidden shadow-2xl">
+                        <div className="px-8 py-6 border-b border-white/5 flex items-center gap-4">
+                          <div className="w-10 h-10 rounded-xl bg-zinc-800 flex items-center justify-center">
+                            <CheckCircle2 className="text-zinc-400" size={18} />
+                          </div>
+                          <div>
+                            <h3 className="text-lg font-black tracking-tight uppercase">Audit Evidence</h3>
+                            <p className="text-[10px] text-zinc-600 font-bold uppercase tracking-widest">Prova técnica do cálculo — apta para revisão de gestão</p>
+                          </div>
+                          <div className="ml-auto text-[10px] font-black text-zinc-700 uppercase tracking-widest font-mono">
+                            Duração: {(result.auditEvidence.scanDurationMs / 1000).toFixed(1)}s
+                          </div>
+                        </div>
+                        <div className="p-8 grid grid-cols-1 md:grid-cols-3 gap-8">
+                          <div className="space-y-1">
+                            <p className="text-[9px] font-black text-zinc-700 uppercase tracking-widest">Carga Inicial (L)</p>
+                            <p className="text-3xl font-black text-white">{result.auditEvidence.rootInitialRequests}</p>
+                            <p className="text-[10px] text-zinc-600">requisições no carregamento da raiz</p>
+                          </div>
+                          <div className="space-y-1">
+                            <p className="text-[9px] font-black text-zinc-700 uppercase tracking-widest">Delta de Ação (Δ × F)</p>
+                            <p className="text-3xl font-black text-white">{result.auditEvidence.rootActionRequests} <span className="text-zinc-600 text-lg">× {result.auditEvidence.actionsPerMin}</span></p>
+                            <p className="text-[10px] text-zinc-600">reqs extras × ações por minuto</p>
+                          </div>
+                          <div className="space-y-1">
+                            <p className="text-[9px] font-black text-zinc-700 uppercase tracking-widest">Buffer de Segurança (B)</p>
+                            <p className="text-3xl font-black text-white">{result.auditEvidence.safetyBuffer}×</p>
+                            <p className="text-[10px] text-zinc-600">fator de segurança aplicado</p>
+                          </div>
+                        </div>
+                        <div className="px-8 pb-8 space-y-4">
+                          <div className="bg-black/40 border border-white/5 rounded-2xl p-6 font-mono">
+                            <p className="text-[9px] font-black text-zinc-700 uppercase tracking-widest mb-3">Fórmula Aplicada</p>
+                            <p className="text-base font-black text-cyan-400">
+                              ({result.auditEvidence.formula}) = <span className="text-zinc-400">{result.auditEvidence.rootRpm} RPM (raiz)</span>
+                            </p>
+                            <div className="mt-3 pt-3 border-t border-white/5 flex flex-wrap items-center gap-6">
+                              <p className="text-[10px] text-zinc-500">Path mais pesado: <strong className="text-zinc-300 font-mono">{result.auditEvidence.worstPath}</strong></p>
+                              <p className="text-[10px] text-zinc-500">Requisições observadas: <strong className="text-zinc-300">{result.auditEvidence.totalRequestsObserved}</strong></p>
+                              <p className="text-[10px] text-zinc-500">Paths auditados: <strong className="text-zinc-300">{result.scannedPaths}</strong></p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-4">
+                            <div className="flex-1 bg-black/30 rounded-xl p-4 border border-white/5">
+                              <p className="text-[9px] font-black text-zinc-700 uppercase tracking-widest mb-1">RPM da Raiz</p>
+                              <p className="text-2xl font-black text-zinc-300">{result.auditEvidence.rootRpm}</p>
+                            </div>
+                            <ChevronRight className="text-zinc-700" size={24} />
+                            <div className="flex-1 bg-cyan-500/5 rounded-xl p-4 border border-cyan-500/20">
+                              <p className="text-[9px] font-black text-cyan-700 uppercase tracking-widest mb-1">RPM Global (pior caso)</p>
+                              <p className="text-2xl font-black text-cyan-400">{result.auditEvidence.globalRpm}</p>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </motion.div>
+                  )}
 
                   {/* Audit Archive: The Data Lake */}
                   {savedConfigs.length > 0 && (
@@ -603,8 +706,8 @@ export default function RateLimitDashboard() {
               </motion.div>
             )}
           </div>
-        </main>
-      </div>
+        </main >
+      </div >
 
       <AnimatePresence>
         {showGuide && guideConfig && (
@@ -699,7 +802,7 @@ export default function RateLimitDashboard() {
           <span>TIMESTAMP: {new Date().toISOString()}</span>
         </div>
       </div>
-    </div>
+    </div >
   );
 }
 

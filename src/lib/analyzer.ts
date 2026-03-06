@@ -13,6 +13,23 @@ export interface PathResult {
     userActionRequests: number;
     recommendedLimit: number;
     riskLevel: 'low' | 'medium' | 'high';
+    isLoginPage: boolean;
+    loginRpmSuggestion?: number;
+}
+
+export interface AuditEvidence {
+    rootUrl: string;
+    rootInitialRequests: number;
+    rootActionRequests: number;
+    actionsPerMin: number;
+    safetyBuffer: number;
+    formula: string;
+    rootRpm: number;
+    globalRpm: number;
+    worstPath: string;
+    loginPagesFound: string[];
+    scanDurationMs: number;
+    totalRequestsObserved: number;
 }
 
 export interface AnalysisResult {
@@ -36,6 +53,7 @@ export interface AnalysisResult {
     };
     pathResults?: PathResult[];
     scannedPaths?: number;
+    auditEvidence?: AuditEvidence;
 }
 
 const DEVICES = {
@@ -61,6 +79,22 @@ const LOCATIONS = {
     US: { locale: 'en-US', timezone: 'America/New_York', geolocation: { latitude: 40.7128, longitude: -74.0060 } },
     EU: { locale: 'en-GB', timezone: 'Europe/London', geolocation: { latitude: 51.5074, longitude: -0.1278 } }
 };
+
+const LOGIN_KEYWORDS = ['/login', '/signin', '/sign-in', '/auth', '/entrar', '/acesso', '/portal', '/account', '/conta'];
+
+async function detectLoginPage(page: Page, url: string): Promise<boolean> {
+    const pathLower = new URL(url).pathname.toLowerCase();
+    // Check URL keywords
+    if (LOGIN_KEYWORDS.some(kw => pathLower.includes(kw))) return true;
+    // Check for password input fields
+    try {
+        const hasPasswordField = await page.evaluate(() =>
+            document.querySelector('input[type="password"]') !== null
+        );
+        if (hasPasswordField) return true;
+    } catch { }
+    return false;
+}
 
 async function discoverInternalLinks(page: Page, baseOrigin: string, maxLinks = 6): Promise<string[]> {
     try {
@@ -91,6 +125,8 @@ async function scanPath(
     fullUrl: string,
     profile: SimulationProfile,
     network: NetworkSpeed,
+    actionsPerMin: number,
+    safetyBuffer: number,
     log: (msg: string) => void,
     onFrame?: (b64: string) => void
 ): Promise<PathResult> {
@@ -109,7 +145,6 @@ async function scanPath(
 
     let reqCount = 0;
     let dataTransfer = 0;
-    let frameCount = 0;
 
     page.on('request', () => { reqCount++; });
     page.on('response', async (res) => {
@@ -123,43 +158,52 @@ async function scanPath(
         await page.goto(fullUrl, { waitUntil: 'load', timeout: 30000 });
         try { await page.waitForLoadState('networkidle', { timeout: 10000 }); } catch { }
 
-        if (frameCount === 0 && onFrame) {
+        if (onFrame) {
             const buf = await page.screenshot({ type: 'jpeg', quality: 60 });
             onFrame(buf.toString('base64'));
-            frameCount++;
         }
 
-        // Light interaction
-        const scrollSteps = profile === 'power' ? 2 : (profile === 'bot' ? 0 : 1);
-        for (let i = 0; i < scrollSteps; i++) {
-            await page.evaluate(() => window.scrollBy(0, window.innerHeight / 2));
-            await page.waitForTimeout(800);
-            if (onFrame) {
-                const buf = await page.screenshot({ type: 'jpeg', quality: 60 });
-                onFrame(buf.toString('base64'));
+        // Light interaction for non-bot profiles
+        if (profile !== 'bot') {
+            const scrollSteps = profile === 'power' ? 2 : 1;
+            for (let i = 0; i < scrollSteps; i++) {
+                await page.evaluate(() => window.scrollBy(0, window.innerHeight / 2));
+                await page.waitForTimeout(800);
+                if (onFrame) {
+                    const buf = await page.screenshot({ type: 'jpeg', quality: 60 });
+                    onFrame(buf.toString('base64'));
+                }
             }
         }
     } catch (e) {
         log(`[WARN] Erro no path ${fullUrl}: ${e}`);
     }
 
-    const urlPath = new URL(fullUrl).pathname;
+    const isLogin = await detectLoginPage(page, fullUrl);
+    const pathObj = new URL(fullUrl).pathname;
     const initReqs = reqCount;
-    const actionReqs = Math.max(reqCount - initReqs, 0);
-    const actionsPerMin = profile === 'power' ? 25 : (profile === 'bot' ? 2 : 12);
-    const buffer = profile === 'power' ? 2.2 : (network === '3g' ? 1.8 : 1.5);
-    const rpm = Math.max(Math.ceil((initReqs + actionReqs * actionsPerMin) * buffer), 60);
+    const actionReqs = 0; // path scans don't do heavy interaction
+    const rpm = Math.max(Math.ceil((initReqs + actionReqs * actionsPerMin) * safetyBuffer), 60);
+
+    // Login pages get a much stricter limit: max 15 RPM
+    const loginRpmSuggestion = isLogin ? 15 : undefined;
+
+    if (isLogin) {
+        log(`[SECURITY] ⚠️ Página de LOGIN detectada em: ${pathObj} → Sugestão: ${loginRpmSuggestion} RPM (proteção brute-force)`);
+    }
 
     await page.close();
 
     return {
-        path: urlPath,
+        path: pathObj,
         fullUrl,
         initialRequests: initReqs,
         initialDataTransfer: dataTransfer,
         userActionRequests: actionReqs,
         recommendedLimit: rpm,
         riskLevel: rpm > 250 ? 'high' : rpm > 120 ? 'medium' : 'low',
+        isLoginPage: isLogin,
+        loginRpmSuggestion,
     };
 }
 
@@ -173,6 +217,7 @@ export async function analyzeUrl(
     onFrame?: (base64: string) => void
 ): Promise<AnalysisResult> {
     const log = (msg: string) => onLog?.(msg);
+    const scanStart = Date.now();
 
     log(`[SYSTEM] Iniciando análise enterprise para: ${targetUrl}`);
     log(`[CONFIG] Perfil: ${profile} | Device: ${device} | Rede: ${network} | Local: ${location}`);
@@ -206,6 +251,7 @@ export async function analyzeUrl(
     }
 
     let initialSize = 0;
+    let totalRequests = 0;
     const timeline: { second: number; count: number }[] = [];
     const startTime = Date.now();
     const breakdown = { images: 0, scripts: 0, xhr: 0, fetch: 0, others: 0 };
@@ -220,13 +266,14 @@ export async function analyzeUrl(
     page.on('request', (request) => {
         const type = request.resourceType();
         trackTimeline();
+        totalRequests++;
         if (type === 'image') breakdown.images++;
         else if (type === 'script') breakdown.scripts++;
         else if (type === 'xhr') breakdown.xhr++;
         else if (type === 'fetch') breakdown.fetch++;
         else breakdown.others++;
         if (type === 'xhr' || type === 'fetch') {
-            log(`[API] Chamada assíncrona: ${request.url().substring(0, 60)}...`);
+            log(`[API] Chamada assíncrona: ${request.url().substring(0, 60)}`);
         }
     });
 
@@ -253,24 +300,27 @@ export async function analyzeUrl(
     }
 
     const initialCount = await getRequestCount(page);
-    log(`[STATS] Raiz: ${initialCount} requisições | ${Math.round(initialSize / 1024)}KB`);
+    log(`[STATS] Raiz: ${initialCount} requisições carregadas | ${Math.round(initialSize / 1024)}KB`);
 
-    // === PHASE 2: Discover Internal Links ===
+    // === PHASE 2: Discover Internal Paths ===
     const baseOrigin = new URL(targetUrl).origin;
     const maxPaths = profile === 'power' ? 5 : (profile === 'bot' ? 2 : 3);
     log(`[CRAWLER] Descobrindo links internos (máx: ${maxPaths})...`);
     const internalPaths = await discoverInternalLinks(page, baseOrigin, maxPaths);
-    log(`[CRAWLER] ${internalPaths.length} paths encontrados: ${internalPaths.join(', ') || 'nenhum'}`);
+    log(`[CRAWLER] ${internalPaths.length} paths encontrados: ${internalPaths.join(', ') || 'nenhum além da raiz'}`);
 
-    // === PHASE 3: Simulate Root Interaction ===
-    log(`[SIMULATOR] Interação humana na raiz (${profile})...`);
-    let beforeActionCount = initialCount;
+    // === PHASE 3: Root Interaction ===
+    log(`[SIMULATOR] Iniciando fase de interação humana (${profile})...`);
+    const beforeInteractionCount = initialCount;
+
+    const actionsPerMin = profile === 'power' ? 25 : (profile === 'bot' ? 2 : 12);
+    const safetyBuffer = profile === 'power' ? 2.2 : (network === '3g' ? 1.8 : 1.5);
 
     const scrollIntensity = profile === 'power' ? 3 : (profile === 'bot' ? 0 : 1);
     const hoverIntensity = profile === 'power' ? 5 : (profile === 'bot' ? 1 : 2);
 
     for (let i = 0; i < scrollIntensity; i++) {
-        log(`[ACTION] Scroll ${i + 1}/${scrollIntensity} na raiz...`);
+        log(`[ACTION] Scroll ${i + 1}/${scrollIntensity} — monitorando lazy loading...`);
         await page.evaluate(() => window.scrollBy(0, window.innerHeight / 2));
         try {
             const buf = await page.screenshot({ type: 'jpeg', quality: 60 });
@@ -285,7 +335,7 @@ export async function analyzeUrl(
         if (hoverCount >= hoverIntensity) break;
         try {
             if (await link.isVisible()) {
-                log(`[ACTION] Hover em link ${hoverCount + 1}...`);
+                log(`[ACTION] Hover hover hover em link ${hoverCount + 1} — monitorando chamadas de prefetch/API...`);
                 await link.hover({ timeout: 1500 });
                 await page.waitForTimeout(500);
                 hoverCount++;
@@ -293,12 +343,19 @@ export async function analyzeUrl(
         } catch { }
     }
 
-    const rootActionCount = (await getRequestCount(page)) - beforeActionCount;
+    const rootFinalCount = await getRequestCount(page);
+    const rootActionCount = Math.max(rootFinalCount - beforeInteractionCount, 0);
     log(`[STATS] Interações na raiz geraram ${rootActionCount} requisições extras.`);
+
+    // === ROOT RPM CALCULATION (transparent) ===
+    const rootRpm = Math.ceil((initialCount + rootActionCount * actionsPerMin) * safetyBuffer);
+    log(`[CALC] Fórmula: (${initialCount} + ${rootActionCount} × ${actionsPerMin}) × ${safetyBuffer} = ${rootRpm} RPM (raiz)`);
+
     await page.close();
 
     // === PHASE 4: Scan discovered paths ===
     const pathResults: PathResult[] = [];
+    const loginPagesFound: string[] = [];
 
     if (internalPaths.length > 0) {
         log(`[CRAWLER] Iniciando scan por path...`);
@@ -306,9 +363,11 @@ export async function analyzeUrl(
             const fullUrl = `${baseOrigin}${path}`;
             log(`[PATH] Auditando: ${path}`);
             try {
-                const pathResult = await scanPath(context, fullUrl, profile, network, log, onFrame);
+                const pathResult = await scanPath(context, fullUrl, profile, network, actionsPerMin, safetyBuffer, log, onFrame);
                 pathResults.push(pathResult);
-                log(`[PATH] ${path} → ${pathResult.recommendedLimit} RPM (${pathResult.riskLevel.toUpperCase()} RISK)`);
+                totalRequests += pathResult.initialRequests;
+                log(`[PATH] ${path} → ${pathResult.recommendedLimit} RPM | Risco: ${pathResult.riskLevel.toUpperCase()}${pathResult.isLoginPage ? ' | ⚠️ LOGIN_PAGE' : ''}`);
+                if (pathResult.isLoginPage) loginPagesFound.push(path);
             } catch (e) {
                 log(`[WARN] Falha no path ${path}: ${e}`);
             }
@@ -316,17 +375,34 @@ export async function analyzeUrl(
     }
 
     await browser.close();
-    log(`[SYSTEM] Browser encerrado. Calculando recomendação global...`);
 
-    const actionsPerMin = profile === 'power' ? 25 : (profile === 'bot' ? 2 : 12);
-    const safetyBuffer = profile === 'power' ? 2.2 : (network === '3g' ? 1.8 : 1.5);
-    const rootRpm = Math.ceil((initialCount + rootActionCount * actionsPerMin) * safetyBuffer);
-
-    // Global recommended = worst case across all scanned paths
+    // === GLOBAL RPM = worst case across all paths ===
     const allRpms = [rootRpm, ...pathResults.map(p => p.recommendedLimit)];
     const globalRpm = Math.max(...allRpms, 60);
+    const worstPath = allRpms.indexOf(globalRpm) === 0 ? '/ (root)' : pathResults[allRpms.indexOf(globalRpm) - 1]?.path || '/';
 
-    log(`[DONE] Global: ${globalRpm} RPM | Paths: ${pathResults.length} auditados.`);
+    const scanDurationMs = Date.now() - scanStart;
+
+    log(`[VERIFY] RPM da raiz: ${rootRpm} | RPM global (pior caso): ${globalRpm} | Path mais pesado: ${worstPath}`);
+    log(`[DONE] ✅ Análise completa em ${(scanDurationMs / 1000).toFixed(1)}s | Total de requisições observadas: ${totalRequests} | Paths: ${pathResults.length + 1}`);
+    if (loginPagesFound.length > 0) {
+        log(`[SECURITY] ⚠️ ATENÇÃO: ${loginPagesFound.length} página(s) de login detectadas. Rate limit sugerido: 15 RPM por IP para brute-force protection.`);
+    }
+
+    const auditEvidence: AuditEvidence = {
+        rootUrl: targetUrl,
+        rootInitialRequests: initialCount,
+        rootActionRequests: rootActionCount,
+        actionsPerMin,
+        safetyBuffer,
+        formula: `(${initialCount} + (${rootActionCount} × ${actionsPerMin})) × ${safetyBuffer}`,
+        rootRpm,
+        globalRpm,
+        worstPath,
+        loginPagesFound,
+        scanDurationMs,
+        totalRequestsObserved: totalRequests,
+    };
 
     return {
         url: targetUrl,
@@ -343,6 +419,7 @@ export async function analyzeUrl(
         breakdown,
         pathResults,
         scannedPaths: pathResults.length + 1,
+        auditEvidence,
     };
 }
 
