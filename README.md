@@ -1,36 +1,44 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Rate Limit Auditor Elite
 
-## Getting Started
+Uma ferramenta profissional de auditoria de rate limit para aplicações web. Simula tráfego real usando Playwright para calcular o limite de requisições ideal para seu WAF.
 
-First, run the development server:
+## Como rodar
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+git clone https://github.com/Celaodefato/Rate-Limit.git
+cd Rate-Limit
+npm install && npx playwright install chromium && npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Acesse em: **http://localhost:3000**
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+> ⚠️ O `npx playwright install chromium` é obrigatório — ele instala o browser que realiza a simulação de tráfego. Sem ele, a análise retorna erro 500.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Funcionalidades
 
-## Learn More
+- 🔍 **Análise Real de Tráfego** — Simula carregamento de página e interações humanas (scroll, hover)
+- 🎥 **Live Feed** — Veja o browser em tempo real enquanto a auditoria acontece
+- 🌎 **Multi-Perfil** — Suporte a perfis (Comum, Power, Bot), dispositivos (Desktop, Mobile), redes (Fiber, 4G, 3G) e regiões (BR, US, EU)
+- 📋 **Deploy Guide** — Passo a passo para configurar o rate limit no **Cloudflare**, **AWS WAF** e **Nginx**
+- 💾 **Audit Registry** — Histórico de todas as auditorias salvas localmente
+- 📄 **Exportação** — Gera snippets prontos para colar no seu WAF
 
-To learn more about Next.js, take a look at the following resources:
+## Stack
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+- **Next.js 15** + **TypeScript**
+- **Playwright** (automação de browser)
+- **Framer Motion** (animações)
+- **Tailwind CSS**
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+## Algoritmo
 
-## Deploy on Vercel
+```
+RPM = (L + (Δ × F)) × B
+```
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+| Variável | Descrição |
+|---|---|
+| `L` | Carga estática (requisições do load inicial) |
+| `Δ` | Delta de ação (requisições por interação) |
+| `F` | Fator humano (ações por minuto) |
+| `B` | Buffer de segurança (1.5x padrão, 2.2x Power) |
